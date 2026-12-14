@@ -1,13 +1,26 @@
-# 라벨을 붙이면 이슈 제목 앞에 [라벨이름] 을 자동으로 붙이고, 라벨을 떼면 지운다.
-# 만든 날: 2026-12-14 / 요청: 사용자(LEECHUNGYOON) "라벨 선택하면 제목에 라벨 내용 자동 추가" / 작성: Claude
-# 2026-12-14 수정: "등록한 사람만 변경 가능하게" (사용자 지시)
-#   → 이슈 등록자가 아닌 사람(저장소 관리자 포함)이 라벨을 바꾸면 그 변경을 바로 되돌린다.
+# 라벨에 맞춰 이슈 제목 앞의 [라벨이름] 을 자동으로 맞춘다. 등록한 사람만 라벨을 바꿀 수 있다.
+# 만든 날: 2026-12-14 / 요청: 사용자(LEECHUNGYOON) / 작성: Claude
+#
+# [변경 이력]
+# 2026-12-14 처음: 라벨 붙이면 제목 앞에 [라벨], 떼면 지움.
+# 2026-12-14 "무조건 등록한 사람만 바꾸게. 관리자라도 안 된다" (사용자 지시)
+#   → 등록자가 아닌 사람(저장소 관리자 포함)이 라벨을 바꾸면 그 변경을 바로 되돌린다.
 #   → GitHub 에는 "라벨 변경 자체를 막는" 기능이 없어서, 바뀐 직후(몇 초~수십 초 뒤) 되돌리는 방식이다.
-# 저장 위치(저장소 안): .github/workflows/label-title-prefix.yml
-#   → 라벨을 붙이는 이슈가 있는 저장소마다 하나씩 넣어야 한다.
-# 예) 라벨 "건의사항" 붙임:  요청사항1  →  [건의사항] 요청사항1
-#     라벨 "건의사항" 뗌:    [건의사항] 요청사항1  →  요청사항1
-# 토큰: GitHub 가 실행마다 자동으로 주는 GITHUB_TOKEN 만 쓴다(따로 Secrets 넣을 것 없음).
+# 2026-12-14 버그 수정: 라벨 두 개를 한 번에 바꾸면 제목이 틀어지던 문제
+#   (실제: SR #1 에서 라벨 '건의사항' 이 붙어 있는데 제목이 '요청사항1' 로 남음)
+#   원인: 실행이 동시에 두 개 돌면서 각자 "이벤트 당시의 옛 제목" 으로 계산해 서로 덮어씀.
+#   고침: ① 같은 이슈의 실행은 한 줄로 차례대로(concurrency)
+#         ② 이벤트에 담긴 옛 값 대신, 실행할 때 이슈의 "지금 제목 + 지금 라벨" 을 다시 읽어
+#            제목 앞 [..] 를 지금 라벨 목록으로 통째로 다시 만든다(몇 번 돌아도 결과가 같음).
+#
+# 예) 라벨 [건의사항]          :  요청사항1  →  [건의사항] 요청사항1
+#     라벨 [건의사항, 오류사항]:  →  [건의사항] [오류사항] 요청사항1
+#     라벨 없음               :  →  요청사항1
+#   제목 맨 앞의 [..] 중 "이 저장소의 라벨 이름" 인 것만 다룬다.
+#   라벨이 아닌 [자동점검] 같은 앞머리는 그대로 둔다.
+#
+# 저장 위치(저장소 안): .github/workflows/label-title-prefix.yml  (저장소마다 하나씩)
+# 토큰: GitHub 가 실행마다 자동으로 주는 GITHUB_TOKEN 만 쓴다(Secrets 필요 없음).
 #       이 토큰으로 제목·라벨을 고쳐도 워크플로가 다시 실행되지 않는다(GitHub 규칙) → 무한 반복 없음.
 # 주의: 제목/라벨은 외부 사람이 쓴 글이므로 명령어에 직접 끼워 넣지 않고 환경변수로만 전달한다.
 
@@ -20,63 +33,63 @@ on:
 permissions:
   issues: write
 
+# 같은 이슈에 대한 실행은 동시에 돌지 않고 차례대로 돈다(취소하지 않음)
+concurrency:
+  group: label-title-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   prefix:
     runs-on: ubuntu-latest
     steps:
-      - name: Update issue title (or revert label if not the author)
+      - name: Sync issue title with labels (author only)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ACTION: ${{ github.event.action }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          ISSUE_TITLE: ${{ github.event.issue.title }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           SENDER: ${{ github.event.sender.login }}
           LABEL_NAME: ${{ github.event.label.name }}
-          # 등록자 말고도 라벨을 바꿀 수 있게 할 사람(쉼표로 구분). 비우면 등록자만 가능.
-          # 2026-12-14 사용자 지시: "무조건 등록한 사람만. 관리자라도 안 된다" → 비워 둔다.
-          ALWAYS_ALLOWED: ""
         run: |
-          # 1) 등록자(또는 허용된 사람)가 아니면 라벨 변경을 되돌리고 끝낸다
-          ALLOWED=$(python3 - <<'PY'
-          import os
-          sender = os.environ["SENDER"].lower()
-          author = os.environ["ISSUE_AUTHOR"].lower()
-          extra = [x.strip().lower() for x in os.environ.get("ALWAYS_ALLOWED", "").split(",") if x.strip()]
-          print("yes" if sender == author or sender in extra else "no")
-          PY
-          )
-          if [ "$ALLOWED" != "yes" ]; then
-            echo "등록자($ISSUE_AUTHOR)가 아닌 $SENDER 의 라벨 변경 → 되돌림"
-            if [ "$ACTION" = "labeled" ]; then
-              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --remove-label "$LABEL_NAME"
-            else
-              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label "$LABEL_NAME"
-            fi
-            exit 0
-          fi
+          python3 - <<'PY'
+          import json, os, re, subprocess
 
-          # 2) 제목 앞의 [라벨] 붙이기 / 지우기
-          NEW_TITLE=$(python3 - <<'PY'
-          import os, re
+          repo = os.environ["REPO"]
+          num = os.environ["ISSUE_NUMBER"]
           action = os.environ["ACTION"]
-          title = os.environ["ISSUE_TITLE"]
-          tag = "[" + os.environ["LABEL_NAME"] + "]"
-          # 제목 맨 앞의 [..] 묶음만 본다 (제목 중간의 [..] 는 건드리지 않음)
+          label = os.environ["LABEL_NAME"]
+          author = os.environ["ISSUE_AUTHOR"]
+          sender = os.environ["SENDER"]
+
+          def gh(*args):
+              return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+          # 1) 등록자가 아니면 라벨 변경을 되돌린다 (관리자 포함 예외 없음)
+          #    되돌린 뒤에도 아래 2)~3) 으로 제목을 지금 라벨에 맞춰 다시 확인한다
+          if sender.lower() != author.lower():
+              print(f"등록자({author})가 아닌 {sender} 의 라벨 변경 → 되돌림")
+              if action == "labeled":
+                  gh("issue", "edit", num, "--repo", repo, "--remove-label", label)
+              else:
+                  gh("issue", "edit", num, "--repo", repo, "--add-label", label)
+
+          # 2) 지금 이슈 상태와 저장소 라벨 목록을 새로 읽는다
+          issue = json.loads(gh("issue", "view", num, "--repo", repo, "--json", "title,labels"))
+          repo_labels = {l["name"] for l in json.loads(gh("label", "list", "--repo", repo, "--limit", "500", "--json", "name"))}
+          cur_labels = [l["name"] for l in issue["labels"]]
+          title = issue["title"]
+
+          # 3) 제목 맨 앞의 [..] 중 라벨 이름인 것만 떼고, 지금 라벨로 다시 붙인다
           m = re.match(r"^((?:\[[^\]]*\]\s*)*)(.*)$", title, re.S)
           head, rest = m.group(1), m.group(2)
-          tags = re.findall(r"\[[^\]]*\]", head)
-          if action == "labeled" and tag not in tags:
-              tags.insert(0, tag)
-          elif action == "unlabeled" and tag in tags:
-              tags.remove(tag)
-          new = (" ".join(tags) + " " + rest).strip() if tags else rest.strip()
-          print(new)
+          keep = [t for t in re.findall(r"\[([^\]]*)\]", head) if t not in repo_labels]
+          tags = [f"[{n}]" for n in sorted(cur_labels)] + [f"[{t}]" for t in keep]
+          new = (" ".join(tags) + " " + rest.strip()).strip()
+
+          if new and new != title:
+              gh("issue", "edit", num, "--repo", repo, "--title", new)
+              print(f"제목 변경: {title!r} → {new!r}")
+          else:
+              print("제목 변경 없음")
           PY
-          )
-          if [ "$NEW_TITLE" != "$ISSUE_TITLE" ] && [ -n "$NEW_TITLE" ]; then
-            gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --title "$NEW_TITLE"
-          else
-            echo "제목 변경 없음"
-          fi

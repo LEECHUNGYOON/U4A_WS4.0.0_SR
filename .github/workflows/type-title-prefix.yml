@@ -1,22 +1,31 @@
-# 이슈 유형(Type)에 맞춰 이슈 제목 앞의 [유형이름] 을 자동으로 맞춘다. 등록한 사람만 유형을 바꿀 수 있다.
+# 이슈 유형(Type)에 맞춰 이슈 제목 앞의 "아이콘 [유형이름]" 을 자동으로 맞춘다. 등록한 사람만 유형을 바꿀 수 있다.
 # 만든 날: 2026-12-14 / 요청: 사용자(LEECHUNGYOON) "유형 기준으로 제목 바뀌게 해줘" / 작성: Claude
 #
-# [배경]
+# [배경 · 결정 (모두 2026-12-14 사용자 지시)]
 # - 처음엔 라벨 기준(label-title-prefix.yml)으로 만들었으나, 사용자가 라벨을 모두 지우고
-#   이슈 유형(Type: 건의사항, 오류사항 …)으로 바꾸기로 함(2026-12-14). 그래서 유형 기준으로 다시 만듦.
-# - "무조건 등록한 사람만 바꾸게. 관리자라도 안 된다" (사용자 지시, 2026-12-14)
+#   이슈 유형(Type: 건의사항, 오류사항 …)으로 바꾸기로 함. 그래서 유형 기준으로 다시 만듦.
+# - "무조건 등록한 사람만 바꾸게. 관리자라도 안 된다"
 #   → 등록자가 아닌 사람(저장소 관리자 포함)이 유형을 바꾸면 바로 되돌린다.
 #   → GitHub 에는 "유형 변경 자체를 막는" 기능이 없어서, 바뀐 직후(몇 초~수십 초 뒤) 되돌리는 방식이다.
-#   → 되돌릴 "이전 유형" 은 제목 앞의 [유형] 에서 읽는다(이벤트에 이전 값이 안 담겨 오기 때문).
+#   → 되돌릴 "이전 유형" 은 이슈 이력(timeline)에서 찾는다.
+#     (처음엔 제목 앞 [유형] 에서 읽었는데, 사람이 제목을 손으로 고쳐 [유형] 이 없어지자
+#      되돌릴 때 유형이 아예 지워진 일이 있었다 — SR #1)
+# - "적절한 유니코드 아이콘까지 추가 / 이슈사항도 마찬가지" → 아래 ICONS 표.
+# - "타이틀을 강제로 변경했을 때 타입을 무조건 확인해서 없으면 강제로 넣어라"
+#   → 제목이 바뀌면(edited) 지금 유형에 맞춰 앞머리를 다시 붙인다. 누가 고쳤든 똑같이.
 #
 # [동작]
-# 예) 유형 건의사항 :  요청사항1  →  💡 [건의사항] 요청사항1
-#     유형 오류사항 :  요청사항1  →  🐞 [오류사항] 요청사항1
-#     유형 이슈사항 :  요청사항1  →  ⚠️ [이슈사항] 요청사항1   (유형을 만들면 바로 적용)
-#     유형 없음     :  💡 [건의사항] 요청사항1  →  요청사항1
-#   아이콘: 2026-12-14 사용자 지시 "적절한 유니코드 아이콘까지 추가 / 이슈사항도 마찬가지" → 아래 ICONS 표.
-#           표에 없는 유형은 DEFAULT_ICON(📌). 유형을 새로 만들면 ICONS 에 한 줄 추가하면 된다.
-#   제목 맨 앞의 [..] 중 "유형 이름" 인 것만 다룬다. [자동점검] 같은 다른 앞머리는 그대로 둔다.
+#   유형 건의사항 :  요청사항1  →  💡 [건의사항] 요청사항1
+#   유형 오류사항 :  요청사항1  →  🐞 [오류사항] 요청사항1
+#   유형 이슈사항 :  요청사항1  →  ⚠️ [이슈사항] 요청사항1   (유형을 만들면 바로 적용)
+#   표에 없는 유형:  📌 [유형] …   (유형을 새로 만들면 ICONS 에 한 줄 추가)
+#   유형 없음     :  앞머리 없이 본 제목만
+#   제목 맨 앞의 아이콘과 [..] 중 "유형 이름" 인 것만 다룬다. [자동점검] 같은 다른 앞머리는 그대로 둔다.
+#
+# [언제 실행되나]
+#   - 유형을 붙이거나 뗄 때(typed / untyped), 이슈를 열 때(opened), 제목을 고칠 때(edited, 제목이 바뀐 경우만)
+#   - 수동 실행(Actions 탭 → Type title prefix → Run workflow): 저장소의 모든 이슈 제목을 한 번에 맞춘다.
+#     (워크플로를 처음 넣었거나 고친 뒤, 기존 이슈를 정리할 때 쓴다. 이때는 되돌리기는 하지 않는다)
 #   같은 이슈의 실행은 차례대로 돌고(concurrency), 실행할 때의 "지금 제목 + 지금 유형" 을 다시 읽어 계산한다.
 #
 # 저장 위치(저장소 안): .github/workflows/type-title-prefix.yml  (저장소마다 하나씩)
@@ -28,46 +37,42 @@ name: Type title prefix
 
 on:
   issues:
-    types: [typed, untyped]
+    types: [opened, edited, typed, untyped]
+  workflow_dispatch:
 
 permissions:
   issues: write
 
 concurrency:
-  group: type-title-${{ github.repository }}-${{ github.event.issue.number }}
+  group: type-title-${{ github.repository }}-${{ github.event.issue.number || 'all' }}
   cancel-in-progress: false
 
 jobs:
   prefix:
     runs-on: ubuntu-latest
     steps:
-      - name: Sync issue title with issue type (author only)
+      - name: Sync issue title with issue type
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
           SENDER: ${{ github.event.sender.login }}
+          CHANGES: ${{ toJSON(github.event.changes) }}
         run: |
           python3 - <<'PY'
           import json, os, re, subprocess
 
           repo = os.environ["REPO"]
           owner, name = repo.split("/", 1)
-          num = os.environ["ISSUE_NUMBER"]
-          author = os.environ["ISSUE_AUTHOR"]
-          sender = os.environ["SENDER"]
+          event = os.environ["EVENT_NAME"]
+          action = os.environ.get("ACTION", "")
+          sender = os.environ.get("SENDER", "")
 
           def gh(*args, stdin=None):
               return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, input=stdin).stdout
-
-          def get_issue():
-              return json.loads(gh("api", f"repos/{repo}/issues/{num}"))
-
-          def set_type(type_name):
-              gh("api", "-X", "PATCH", f"repos/{repo}/issues/{num}", "--input", "-",
-                 stdin=json.dumps({"type": type_name}))
 
           # 이 저장소에서 쓸 수 있는 유형 이름들
           q = "query($o:String!,$n:String!){repository(owner:$o,name:$n){issueTypes(first:100){nodes{name}}}}"
@@ -99,12 +104,15 @@ jobs:
                   break
               return tags, s.strip()
 
-          issue = get_issue()
+          def get_issue(num):
+              return json.loads(gh("api", f"repos/{repo}/issues/{num}"))
 
-          def prev_type_from_timeline():
+          def set_type(num, type_name):
+              gh("api", "-X", "PATCH", f"repos/{repo}/issues/{num}", "--input", "-",
+                 stdin=json.dumps({"type": type_name}))
+
+          def prev_type_from_timeline(num):
               # 이슈 이력에서 "이번 변경(보낸 사람의 마지막 유형 변경) 바로 전" 의 유형을 찾는다.
-              # 2026-12-14 수정: 처음엔 제목 앞 [유형] 에서 이전 유형을 읽었는데, 사람이 제목을 손으로 고쳐
-              #   [유형] 이 없어지자 되돌릴 때 유형이 아예 지워졌다(SR #1). 그래서 이력 기준으로 바꿈.
               pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/issues/{num}/timeline?per_page=100"))
               evs = [e for page in pages for e in page if "issue_type" in (e.get("event") or "")]
               idx = max((k for k, e in enumerate(evs) if ((e.get("actor") or {}).get("login") or "").lower() == sender.lower()), default=None)
@@ -115,29 +123,51 @@ jobs:
                   state = None if "removed" in e["event"] else (e.get("issue_type") or {}).get("name")
               return state
 
-          # 1) 등록자가 아니면 유형을 "바뀌기 전 유형" 으로 되돌린다 (관리자 포함 예외 없음)
-          if sender.lower() != author.lower():
+          def sync_title(issue):
+              # 제목 앞의 "아이콘 [유형]" 을 지금 유형에 맞춘다
+              num = str(issue["number"])
+              cur = (issue.get("type") or {}).get("name")
+              tags, rest = split_title(issue["title"])
+              keep = [t for t in tags if t not in type_names]
+              new_tags = ([f"{ICONS.get(cur, DEFAULT_ICON)} [{cur}]"] if cur else []) + [f"[{t}]" for t in keep]
+              new = (" ".join(new_tags) + " " + rest).strip()
+              if new and new != issue["title"]:
+                  gh("issue", "edit", num, "--repo", repo, "--title", new)
+                  print(f"#{num} 제목 변경: {issue['title']!r} → {new!r}")
+              else:
+                  print(f"#{num} 제목 변경 없음")
+
+          # ── 수동 실행: 모든 이슈 정리 ──
+          if event == "workflow_dispatch":
+              nums = json.loads(gh("issue", "list", "--repo", repo, "--state", "all", "--limit", "1000", "--json", "number"))
+              for n in nums:
+                  sync_title(get_issue(n["number"]))
+              raise SystemExit(0)
+
+          # ── 이슈 이벤트 ──
+          num = os.environ["ISSUE_NUMBER"]
+          author = os.environ["ISSUE_AUTHOR"]
+
+          # 제목 수정(edited)인데 제목이 바뀐 게 아니면(본문만 고침 등) 아무것도 안 함
+          if action == "edited":
+              changes = json.loads(os.environ.get("CHANGES") or "null") or {}
+              if "title" not in changes:
+                  print("본문 등 제목 외 수정 → 건너뜀")
+                  raise SystemExit(0)
+
+          issue = get_issue(num)
+
+          # 등록자가 아닌 사람의 유형 변경은 "바뀌기 전 유형" 으로 되돌린다 (관리자 포함 예외 없음)
+          if action in ("typed", "untyped") and sender.lower() != author.lower():
               try:
-                  prev = prev_type_from_timeline()
+                  prev = prev_type_from_timeline(num)
               except Exception as ex:
-                  # 이력을 못 읽으면 예전 방식(제목 앞 [유형])으로
                   print(f"이력 읽기 실패({ex}) → 제목에서 이전 유형을 찾음")
                   tags, _ = split_title(issue["title"])
                   prev = next((t for t in tags if t in type_names), None)
               print(f"등록자({author})가 아닌 {sender} 의 유형 변경 → {prev or '유형 없음'} 으로 되돌림")
-              set_type(prev)
-              issue = get_issue()
+              set_type(num, prev)
+              issue = get_issue(num)
 
-          # 2) 제목 앞의 [유형] 을 지금 유형에 맞춘다
-          cur = (issue.get("type") or {}).get("name")
-          tags, rest = split_title(issue["title"])
-          keep = [t for t in tags if t not in type_names]
-          new_tags = ([f"{ICONS.get(cur, DEFAULT_ICON)} [{cur}]"] if cur else []) + [f"[{t}]" for t in keep]
-          new = (" ".join(new_tags) + " " + rest).strip()
-
-          if new and new != issue["title"]:
-              gh("issue", "edit", num, "--repo", repo, "--title", new)
-              print(f"제목 변경: {issue['title']!r} → {new!r}")
-          else:
-              print("제목 변경 없음")
+          sync_title(issue)
           PY

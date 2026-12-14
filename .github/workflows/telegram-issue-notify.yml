@@ -1,0 +1,58 @@
+# 새 이슈가 열리면(= 보드 #17 '접수'에 들어가면) 텔레그램으로 알림을 보낸다.
+# 만든 날: 2026-12-11 / 요청: 사용자(LEECHUNGYOON) / 작성: Claude
+# 2026-12-11 수정: 메시지에 "본문 앞 200자" 추가 (사용자 지시: 제목, 작성자, 본문 앞 200자)
+# 2026-12-15 수정: SR 저장소(U4A_WS4.0.0_SR)에도 올림 (사용자 지시: "접수가 생기면 이전처럼 텔레그램으로")
+#   - 템플릿 본문 맨 위의 숨은 안내문(<!-- -->)이 "본문 앞 200자"를 다 차지하지 않게 지우고 자른다
+#   - 등록 직후 제목에는 아직 머리말이 없어서, 유형(오류사항/건의사항)과 라벨(서버)을 따로 적는다
+#   - BETA 저장소에는 2026-12-11 판이 그대로 있다
+# 저장 위치(저장소 안): .github/workflows/telegram-issue-notify.yml
+# 필요한 Secrets(저장소 Settings → Secrets and variables → Actions):
+#   TELEGRAM_BOT_TOKEN  = 텔레그램 봇 토큰 (사용자가 직접 입력. 채팅에 붙여넣지 말 것)
+#   TELEGRAM_CHAT_ID    = 알림 받을 채팅(채널) 번호
+# 주의: 이슈 제목/본문은 외부 사람이 쓴 글이므로 명령어에 직접 끼워 넣지 않고
+#       환경변수로만 전달한다(명령어 주입 방지).
+# 본문 글자 수 바꾸려면 아래 BODY_LIMIT 값만 고친다.
+# 한계: 보드에서 카드를 '접수'로 다시 끌어다 놓는 것(재접수)은 GitHub 이 Actions 로 알려 주지 않아 알림이 가지 않는다.
+
+name: Telegram issue notify
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Telegram message
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ISSUE_JSON: ${{ toJSON(github.event.issue) }}
+          BODY_LIMIT: "200"
+        run: |
+          # 한글이 중간에 잘리지 않도록 python 으로 글자 단위로 자른다
+          TEXT=$(python3 - <<'PY'
+          import json, os, re
+          issue = json.loads(os.environ["ISSUE_JSON"])
+          limit = int(os.environ["BODY_LIMIT"])
+          body = (issue.get("body") or "").replace("\r", "")
+          body = re.sub(r"<!--.*?-->", "", body, flags=re.S)      # 숨은 안내문 지우기
+          body = re.sub(r"\n{3,}", "\n\n", body).strip()           # 빈 줄 정리
+          short = body[:limit] + ("…" if len(body) > limit else "")
+          itype = (issue.get("type") or {}).get("name") or "(없음)"
+          labels = ", ".join(l["name"] for l in issue.get("labels") or []) or "(없음)"
+          print(
+              "새 접수 #" + str(issue["number"]) + "\n"
+              + "제목: " + issue["title"] + "\n"
+              + "유형: " + itype + "\n"
+              + "라벨: " + labels + "\n"
+              + "작성자: " + issue["user"]["login"] + "\n\n"
+              + (short if short else "(본문 없음)") + "\n\n"
+              + issue["html_url"]
+          )
+          PY
+          )
+          curl -sS --fail -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${CHAT_ID}" \
+            --data-urlencode "text=${TEXT}" > /dev/null

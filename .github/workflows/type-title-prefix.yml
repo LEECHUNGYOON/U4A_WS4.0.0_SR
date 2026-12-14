@@ -10,8 +10,12 @@
 #   → 되돌릴 "이전 유형" 은 제목 앞의 [유형] 에서 읽는다(이벤트에 이전 값이 안 담겨 오기 때문).
 #
 # [동작]
-# 예) 유형 건의사항 :  요청사항1  →  [건의사항] 요청사항1
-#     유형 없음     :  [건의사항] 요청사항1  →  요청사항1
+# 예) 유형 건의사항 :  요청사항1  →  💡 [건의사항] 요청사항1
+#     유형 오류사항 :  요청사항1  →  🐞 [오류사항] 요청사항1
+#     유형 이슈사항 :  요청사항1  →  ⚠️ [이슈사항] 요청사항1   (유형을 만들면 바로 적용)
+#     유형 없음     :  💡 [건의사항] 요청사항1  →  요청사항1
+#   아이콘: 2026-12-14 사용자 지시 "적절한 유니코드 아이콘까지 추가 / 이슈사항도 마찬가지" → 아래 ICONS 표.
+#           표에 없는 유형은 DEFAULT_ICON(📌). 유형을 새로 만들면 ICONS 에 한 줄 추가하면 된다.
 #   제목 맨 앞의 [..] 중 "유형 이름" 인 것만 다룬다. [자동점검] 같은 다른 앞머리는 그대로 둔다.
 #   같은 이슈의 실행은 차례대로 돌고(concurrency), 실행할 때의 "지금 제목 + 지금 유형" 을 다시 읽어 계산한다.
 #
@@ -70,10 +74,30 @@ jobs:
           data = json.loads(gh("api", "graphql", "-f", f"query={q}", "-f", f"o={owner}", "-f", f"n={name}"))
           type_names = {t["name"] for t in data["data"]["repository"]["issueTypes"]["nodes"]}
 
+          # 유형별 아이콘 (유형을 새로 만들면 여기에 한 줄 추가)
+          ICONS = {
+              "건의사항": "💡",
+              "오류사항": "🐞",
+              "이슈사항": "⚠️",
+          }
+          DEFAULT_ICON = "📌"
+          ALL_ICONS = sorted(set(ICONS.values()) | {DEFAULT_ICON}, key=len, reverse=True)
+
           def split_title(title):
-              m = re.match(r"^((?:\[[^\]]*\]\s*)*)(.*)$", title, re.S)
-              tags = re.findall(r"\[([^\]]*)\]", m.group(1))
-              return tags, m.group(2).strip()
+              # 제목 맨 앞의 "아이콘" 과 "[..]" 묶음을 떼어 낸다. 남은 것이 본 제목.
+              tags, s = [], title.strip()
+              while True:
+                  icon = next((i for i in ALL_ICONS if s.startswith(i)), None)
+                  if icon:
+                      s = s[len(icon):].lstrip()
+                      continue
+                  m = re.match(r"\[([^\]]*)\]\s*", s)
+                  if m:
+                      tags.append(m.group(1))
+                      s = s[m.end():]
+                      continue
+                  break
+              return tags, s.strip()
 
           issue = get_issue()
 
@@ -89,7 +113,7 @@ jobs:
           cur = (issue.get("type") or {}).get("name")
           tags, rest = split_title(issue["title"])
           keep = [t for t in tags if t not in type_names]
-          new_tags = ([f"[{cur}]"] if cur else []) + [f"[{t}]" for t in keep]
+          new_tags = ([f"{ICONS.get(cur, DEFAULT_ICON)} [{cur}]"] if cur else []) + [f"[{t}]" for t in keep]
           new = (" ".join(new_tags) + " " + rest).strip()
 
           if new and new != issue["title"]:

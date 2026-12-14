@@ -101,10 +101,29 @@ jobs:
 
           issue = get_issue()
 
-          # 1) 등록자가 아니면 유형을 "제목 앞에 적혀 있던 이전 유형" 으로 되돌린다 (관리자 포함 예외 없음)
+          def prev_type_from_timeline():
+              # 이슈 이력에서 "이번 변경(보낸 사람의 마지막 유형 변경) 바로 전" 의 유형을 찾는다.
+              # 2026-12-14 수정: 처음엔 제목 앞 [유형] 에서 이전 유형을 읽었는데, 사람이 제목을 손으로 고쳐
+              #   [유형] 이 없어지자 되돌릴 때 유형이 아예 지워졌다(SR #1). 그래서 이력 기준으로 바꿈.
+              pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/issues/{num}/timeline?per_page=100"))
+              evs = [e for page in pages for e in page if "issue_type" in (e.get("event") or "")]
+              idx = max((k for k, e in enumerate(evs) if ((e.get("actor") or {}).get("login") or "").lower() == sender.lower()), default=None)
+              if idx is None:
+                  raise LookupError("이번 변경을 이력에서 못 찾음")
+              state = None
+              for e in evs[:idx]:
+                  state = None if "removed" in e["event"] else (e.get("issue_type") or {}).get("name")
+              return state
+
+          # 1) 등록자가 아니면 유형을 "바뀌기 전 유형" 으로 되돌린다 (관리자 포함 예외 없음)
           if sender.lower() != author.lower():
-              tags, _ = split_title(issue["title"])
-              prev = next((t for t in tags if t in type_names), None)
+              try:
+                  prev = prev_type_from_timeline()
+              except Exception as ex:
+                  # 이력을 못 읽으면 예전 방식(제목 앞 [유형])으로
+                  print(f"이력 읽기 실패({ex}) → 제목에서 이전 유형을 찾음")
+                  tags, _ = split_title(issue["title"])
+                  prev = next((t for t in tags if t in type_names), None)
               print(f"등록자({author})가 아닌 {sender} 의 유형 변경 → {prev or '유형 없음'} 으로 되돌림")
               set_type(prev)
               issue = get_issue()

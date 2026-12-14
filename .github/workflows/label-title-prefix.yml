@@ -1,0 +1,54 @@
+# 라벨을 붙이면 이슈 제목 앞에 [라벨이름] 을 자동으로 붙이고, 라벨을 떼면 지운다.
+# 만든 날: 2026-12-14 / 요청: 사용자(LEECHUNGYOON) "라벨 선택하면 제목에 라벨 내용 자동 추가" / 작성: Claude
+# 저장 위치(저장소 안): .github/workflows/label-title-prefix.yml
+#   → 라벨을 붙이는 이슈가 있는 저장소마다 하나씩 넣어야 한다 (U4A_WS4.0.0, U4A_WS4.0.0-BETA 각각)
+# 예) 라벨 "건의사항" 붙임:  [자동점검] WS 오류 ...  →  [건의사항] [자동점검] WS 오류 ...
+#     라벨 "건의사항" 뗌:    [건의사항] [자동점검] WS 오류 ...  →  [자동점검] WS 오류 ...
+# 토큰: GitHub 가 실행마다 자동으로 주는 GITHUB_TOKEN 만 쓴다(따로 Secrets 넣을 것 없음).
+#       이 토큰으로 제목을 고쳐도 다른 워크플로가 다시 실행되지 않는다(GitHub 규칙) → 무한 반복 없음.
+# 주의: 제목/라벨은 외부 사람이 쓴 글이므로 명령어에 직접 끼워 넣지 않고 환경변수로만 전달한다.
+
+name: Label title prefix
+
+on:
+  issues:
+    types: [labeled, unlabeled]
+
+permissions:
+  issues: write
+
+jobs:
+  prefix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update issue title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          LABEL_NAME: ${{ github.event.label.name }}
+        run: |
+          NEW_TITLE=$(python3 - <<'PY'
+          import os, re
+          action = os.environ["ACTION"]
+          title = os.environ["ISSUE_TITLE"]
+          tag = "[" + os.environ["LABEL_NAME"] + "]"
+          # 제목 맨 앞의 [..] 묶음만 본다 (제목 중간의 [..] 는 건드리지 않음)
+          m = re.match(r"^((?:\[[^\]]*\]\s*)*)(.*)$", title, re.S)
+          head, rest = m.group(1), m.group(2)
+          tags = re.findall(r"\[[^\]]*\]", head)
+          if action == "labeled" and tag not in tags:
+              tags.insert(0, tag)
+          elif action == "unlabeled" and tag in tags:
+              tags.remove(tag)
+          new = (" ".join(tags) + " " + rest).strip() if tags else rest.strip()
+          print(new)
+          PY
+          )
+          if [ "$NEW_TITLE" != "$ISSUE_TITLE" ] && [ -n "$NEW_TITLE" ]; then
+            gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --title "$NEW_TITLE"
+          else
+            echo "제목 변경 없음"
+          fi

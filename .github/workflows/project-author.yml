@@ -1,0 +1,45 @@
+# 새 이슈가 열리면 #17 보드(@U4A WS4.0 SR Project)의 「등록자」 칸에 등록한 사람 계정을 적는다.
+# 만든 날: 2026-12-18 / 지시: LEECHUNGYOON / 작성: Claude
+# 왜: GitHub 보드 필터는 이슈 등록자(author)로 거를 수 없다. 그래서 「등록자」 글자 칸에 베껴 적어
+#     테이블 보기에서 「등록자:계정이름」 으로 거를 수 있게 한다.
+#     기존 이슈 146건은 2026-12-18 에 한 번에 채움(옮겨 온 이슈는 본문 머리의 원래 작성자).
+# 저장 위치(저장소 안): .github/workflows/project-author.yml
+# 필요한 Secret(저장소 Settings → Secrets and variables → Actions):
+#   PROJECT_TOKEN = LEECHUNGYOON 의 클래식 키(project 범위). 저장소 기본 권한으로는 개인 계정 보드를 못 고쳐서 필요.
+#                   이 키를 지우거나 만료되면 이 작업이 실패하고 「등록자」 칸이 비게 된다.
+# 주의: 등록자 · 이슈 번호는 명령어에 끼워 넣지 않고 변수로만 넘긴다(명령어 주입 방지).
+
+name: Project author field
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fill 등록자 on project 17
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          OWNER: LEECHUNGYOON
+          PROJECT_NO: "17"
+          FIELD_NAME: 등록자
+          ISSUE_ID: ${{ github.event.issue.node_id }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          set -euo pipefail
+          # 1) 보드 id 와 「등록자」 칸 id 찾기
+          read -r PID FID < <(gh api graphql -f owner="$OWNER" -F no="$PROJECT_NO" -f query='
+            query($owner:String!,$no:Int!){ user(login:$owner){ projectV2(number:$no){ id
+              fields(first:50){ nodes{ ... on ProjectV2FieldCommon { id name } } } } } }' \
+            --jq ".data.user.projectV2 | [.id, (.fields.nodes[] | select(.name==\"$FIELD_NAME\") | .id)] | @tsv")
+          if [ -z "${FID:-}" ]; then echo "보드에 '$FIELD_NAME' 칸이 없습니다"; exit 1; fi
+          # 2) 이슈를 보드에 올린다(이미 올라가 있으면 그 카드를 돌려준다)
+          ITEM=$(gh api graphql -f p="$PID" -f c="$ISSUE_ID" -f query='
+            mutation($p:ID!,$c:ID!){ addProjectV2ItemById(input:{projectId:$p,contentId:$c}){ item{ id } } }' \
+            --jq '.data.addProjectV2ItemById.item.id')
+          # 3) 「등록자」 칸에 등록한 사람 계정을 적는다
+          gh api graphql -f p="$PID" -f i="$ITEM" -f f="$FID" -f v="$AUTHOR" -f query='
+            mutation($p:ID!,$i:ID!,$f:ID!,$v:String!){ updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:{text:$v}}){ projectV2Item{ id } } }' > /dev/null
+          echo "등록자 = $AUTHOR"
